@@ -11,13 +11,13 @@ No Docker. No Python. No server to manage. Runs on Cloudflare's global edge — 
 
 ## Features
 
-- ✅ Full MCP Streamable HTTP protocol (JSON-RPC 2.0)
+- ✅ Full MCP `2025-03-26` Streamable HTTP protocol (JSON-RPC 2.0) with server `instructions`, bilingual tool titles, and `annotations`
 - ✅ Compatible with **M365 Copilot**, Claude.ai, and any MCP HTTP client
 - ✅ Token auth via **`Authorization: Bearer <TOKEN>`** header (recommended) or legacy URL path
 - ✅ Health dashboard endpoint
 - ✅ All 5 tools at full parity with `esolat-mcp`:
-  - `get_next_prayer` — today's schedule, current waktu, and exact countdown to next obligatory prayer
-  - `get_monthly_prayer_times` — JAKIM/e-Solat (Malaysia) or Aladhan (global), with optional `date` filter, `imsak`, `zone`, and `derived_times` notes
+  - `get_next_prayer` — today's schedule, current waktu, exact countdown to next obligatory prayer, and `hijri_now` (rolls over at Maghrib)
+  - `get_monthly_prayer_times` — JAKIM/e-Solat (Malaysia) or Aladhan (global), with single-date (`date`) or custom date-range (`start_date`/`end_date`, up to 62 days), `imsak`, `zone`, and `derived_times` notes
   - `find_nearest_mosques` — JejakMasjid API with JAKIM e-Solat fallback & Haversine km distances
   - `get_yearly_islamic_events` — JAKIM or Aladhan
   - `get_current_time` — current server UTC clock

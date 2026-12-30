@@ -36,6 +36,18 @@ interface MCPResponse {
 
 // ─── Tool Definitions (MCP schema) ─────────────────────────────────────────────
 
+const MAX_RANGE_DAYS = 62;
+
+const SERVER_INSTRUCTIONS =
+  "Official Malaysian prayer times (JAKIM / e-Solat) and worldwide prayer times (Aladhan), " +
+  "nearest masjids and suraus (JejakMasjid), and Islamic calendar events. " +
+  "Reply in the user's language (Bahasa Melayu or English). " +
+  "Malaysian prayer names: Subuh (Fajr), Zohor (Dhuhr), Asar (Asr), Maghrib, Isyak (Isha). " +
+  "Imsak, Syuruk (sunrise), Isyraq, and Dhuha are daily markers/sunnah periods, not obligatory prayers. " +
+  "Waktu berbuka puasa is Maghrib; fasting begins at Subuh, while Imsak is a precautionary mark before Subuh. " +
+  "The Islamic (Hijri) day begins at Maghrib — use `hijri_now` from `get_next_prayer` for the current Islamic date at this instant. " +
+  "Never estimate or hallucinate prayer times; if a tool reports times are unavailable, say so clearly.";
+
 const DERIVED_TIMES_NOTE = {
   dhuha: "Syuruk + 28 min (convention, not directly published by JAKIM)",
 };
@@ -66,10 +78,12 @@ interface FormattedDay {
 const TOOLS = [
   {
     name: "get_next_prayer",
+    title: "Next Prayer & Today's Schedule (Waktu Solat Seterusnya)",
     description:
-      "Returns today's prayer schedule, the current prayer window, and the next obligatory prayer " +
-      "with exact time remaining (minutes and human-readable duration), plus the JAKIM zone code " +
-      "and Hijri date. Prefer this over get_monthly_prayer_times for 'what's next?', countdowns, or today's times.",
+      "Returns today's prayer schedule, the current prayer window, the next obligatory prayer " +
+      "with exact time remaining (minutes and human-readable duration), the JAKIM zone code, " +
+      "and both today's Hijri date and `hijri_now` (which rolls over at Maghrib). " +
+      "Prefer this over get_monthly_prayer_times for 'what's next?', countdowns, or today's times.",
     inputSchema: {
       type: "object",
       properties: {
@@ -81,14 +95,16 @@ const TOOLS = [
         longitude: { type: "number", description: "GPS longitude" },
       },
     },
-    annotations: { readOnlyHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
     name: "get_monthly_prayer_times",
+    title: "Prayer Times Schedule (Jadual Waktu Solat)",
     description:
-      "Fetches monthly (or single-date) prayer times (Imsak, Fajr, Syuruk, Dhuha, Dhuhr, Asr, Maghrib, Isha). " +
+      "Fetches monthly, single-date, or custom date-range prayer times (up to 62 days): Imsak, Fajr, Syuruk, Dhuha, Dhuhr, Asr, Maghrib, Isha. " +
       "Accepts a place name OR latitude/longitude. Returns JAKIM zone code, Gregorian + Hijri dates, and derived_times notes. " +
-      "Pass `date` (YYYY-MM-DD) for a single day. For 'what's next?' or today's countdown, prefer get_next_prayer.",
+      "Pass `date` (YYYY-MM-DD) for a single day, or `start_date` and `end_date` (YYYY-MM-DD, inclusive, max 62 days) for spans crossing month boundaries. " +
+      "For 'what's next?' or today's countdown, prefer get_next_prayer.",
     inputSchema: {
       type: "object",
       properties: {
@@ -101,12 +117,15 @@ const TOOLS = [
         month: { type: "integer", description: "Month number 1-12 (default: current month)", minimum: 1, maximum: 12 },
         year: { type: "integer", description: "4-digit year (default: current year)" },
         date: { type: "string", description: "Optional single date filter (YYYY-MM-DD)" },
+        start_date: { type: "string", description: "Optional range start date (YYYY-MM-DD, inclusive, requires end_date)" },
+        end_date: { type: "string", description: "Optional range end date (YYYY-MM-DD, inclusive, max 62 days)" },
       },
     },
-    annotations: { readOnlyHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   {
     name: "find_nearest_mosques",
+    title: "Find Nearest Mosques & Suraus (Cari Masjid & Surau)",
     description:
       "Finds up to 15 nearest mosques/masjids/suraus within a given radius. " +
       "Powered by JejakMasjid (with JAKIM e-solat fallback for Malaysia). " +
@@ -124,20 +143,22 @@ const TOOLS = [
         },
       },
     },
-    annotations: { readOnlyHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   {
     name: "get_current_time",
+    title: "Current Server Time (UTC)",
     description:
       "Returns the current server UTC time. " +
       "Call this first when the user asks about current prayer status, time remaining to next prayer, " +
       "or any query requiring comparison of current time against prayer times. " +
-      "For the Hijri date, use get_monthly_prayer_times or get_yearly_islamic_events instead.",
+      "For the Hijri date, use get_next_prayer, get_monthly_prayer_times, or get_yearly_islamic_events instead.",
     inputSchema: { type: "object", properties: {} },
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
     name: "get_yearly_islamic_events",
+    title: "Yearly Islamic Calendar Events (Hari Kebesaran Islam)",
     description:
       "Returns major Islamic calendar events and public holidays for a given year. " +
       "Malaysia routing uses official JAKIM e-Solat data. Falls back to Aladhan API globally.",
@@ -153,7 +174,7 @@ const TOOLS = [
         },
       },
     },
-    annotations: { readOnlyHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
 ];
 
@@ -267,7 +288,7 @@ async function toolGetNextPrayer(args: Record<string, unknown>): Promise<unknown
     const prev = await fetchMonthFormatted(lat, lon, prevY, prevM);
     days = [...prev.prayers.slice(-2), ...days];
   }
-  if (nowMs >= Date.parse(days[days.length - 1].isha)) {
+  if (nowMs >= Date.parse(days[days.length - 1].maghrib)) {
     const nextY = month === 12 ? year + 1 : year;
     const nextM = month === 12 ? 1 : month + 1;
     const next = await fetchMonthFormatted(lat, lon, nextY, nextM);
@@ -295,15 +316,25 @@ async function toolGetNextPrayer(args: Record<string, unknown>): Promise<unknown
     throw new Error("Unable to determine the next prayer time.");
   }
 
-  let todayDay = days[0];
+  let todayIdx = 0;
   let bestDiff = Math.abs(Date.parse(days[0].dhuhr) - nowMs);
-  for (const d of days) {
-    const diff = Math.abs(Date.parse(d.dhuhr) - nowMs);
+  for (let i = 1; i < days.length; i++) {
+    const diff = Math.abs(Date.parse(days[i].dhuhr) - nowMs);
     if (diff < bestDiff) {
       bestDiff = diff;
-      todayDay = d;
+      todayIdx = i;
     }
   }
+  const todayDay = days[todayIdx];
+
+  // Islamic day begins at Maghrib: use tomorrow's authoritative Hijri date after sunset
+  const afterMaghrib = Boolean(todayDay.maghrib && nowMs >= Date.parse(todayDay.maghrib));
+  const hijriSource = afterMaghrib && todayIdx + 1 < days.length ? days[todayIdx + 1] : todayDay;
+  const hijriNow = {
+    hijri_raw: hijriSource.hijri_raw,
+    hijri_full: hijriSource.hijri_full,
+    rolled_over_at_maghrib: afterMaghrib && hijriSource !== todayDay,
+  };
 
   let currentPrayer: Record<string, string> | null = null;
   if (prevItem) {
@@ -342,6 +373,7 @@ async function toolGetNextPrayer(args: Record<string, unknown>): Promise<unknown
   return {
     current_time_utc: nowIso,
     zone: cur.zone,
+    hijri_now: hijriNow,
     current_prayer: currentPrayer,
     next_prayer: {
       name: nextItem.key,
@@ -361,6 +393,50 @@ async function toolGetPrayerTimes(args: Record<string, unknown>): Promise<unknow
     args.latitude as number | undefined,
     args.longitude as number | undefined
   );
+
+  const startDate = args.start_date as string | undefined;
+  const endDate = args.end_date as string | undefined;
+
+  if (startDate || endDate) {
+    if (!startDate || !endDate) {
+      throw new Error("Provide both start_date and end_date (YYYY-MM-DD) for a date range.");
+    }
+    const ms = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDate);
+    const me = /^(\d{4})-(\d{2})-(\d{2})$/.exec(endDate);
+    if (!ms || !me) throw new Error("Invalid start_date or end_date. Expected YYYY-MM-DD.");
+    const startUtc = Date.UTC(parseInt(ms[1], 10), parseInt(ms[2], 10) - 1, parseInt(ms[3], 10));
+    const endUtc = Date.UTC(parseInt(me[1], 10), parseInt(me[2], 10) - 1, parseInt(me[3], 10));
+    if (endUtc < startUtc) throw new Error("end_date must be on or after start_date.");
+    const spanDays = Math.floor((endUtc - startUtc) / 86400000) + 1;
+    if (spanDays > MAX_RANGE_DAYS) {
+      throw new Error(`Date range cannot exceed ${MAX_RANGE_DAYS} days.`);
+    }
+
+    const months: Array<[number, number]> = [];
+    let y = parseInt(ms[1], 10);
+    let m = parseInt(ms[2], 10);
+    const endY = parseInt(me[1], 10);
+    const endM = parseInt(me[2], 10);
+    while (y < endY || (y === endY && m <= endM)) {
+      months.push([y, m]);
+      if (m === 12) { y += 1; m = 1; } else { m += 1; }
+    }
+
+    const fetched = await Promise.all(months.map(([yr, mo]) => fetchMonthFormatted(lat, lon, yr, mo)));
+    const prayers = fetched
+      .flatMap((r) => r.prayers)
+      .filter((p) => p.date >= startDate && p.date <= endDate);
+
+    return {
+      current_time_utc: fetched[0]?.currentTimeUtc ?? getCurrentTimeUtc().slice(0, 19) + "Z",
+      zone: fetched[0]?.zone,
+      start_date: startDate,
+      end_date: endDate,
+      count: prayers.length,
+      prayers,
+      derived_times: DERIVED_TIMES_NOTE,
+    };
+  }
 
   const now = new Date();
   const dateFilter = args.date as string | undefined;
@@ -490,9 +566,10 @@ async function handleMCP(req: MCPRequest): Promise<MCPResponse> {
           jsonrpc: "2.0",
           id,
           result: {
-            protocolVersion: "2024-11-05",
+            protocolVersion: "2025-03-26",
             capabilities: { tools: {} },
             serverInfo: { name: "esolat-mcp", version: "2.2.0" },
+            instructions: SERVER_INSTRUCTIONS,
           },
         };
 
