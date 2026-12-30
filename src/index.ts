@@ -568,7 +568,7 @@ async function handleMCP(req: MCPRequest): Promise<MCPResponse> {
           result: {
             protocolVersion: "2025-03-26",
             capabilities: { tools: {} },
-            serverInfo: { name: "esolat-mcp", version: "2.2.0" },
+            serverInfo: { name: "esolat-mcp", version: "2.3.0" },
             instructions: SERVER_INSTRUCTIONS,
           },
         };
@@ -680,7 +680,7 @@ async function healthDashboard(): Promise<Response> {
     server: "esolat-mcp",
     edition: "Cloudflare Worker",
     status: "ONLINE",
-    version: "2.2.0",
+    version: "2.3.0",
     timestamp: now.toISOString(),
     upstream_apis: {
       jejak_masjid: jejak,
