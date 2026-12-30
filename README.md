@@ -13,12 +13,14 @@ No Docker. No Python. No server to manage. Runs on Cloudflare's global edge — 
 
 - ✅ Full MCP Streamable HTTP protocol (JSON-RPC 2.0)
 - ✅ Compatible with **M365 Copilot**, Claude.ai, and any MCP HTTP client
-- ✅ Token-based auth in URL path (same pattern as Docker edition)
+- ✅ Token auth via **`Authorization: Bearer <TOKEN>`** header (recommended) or legacy URL path
 - ✅ Health dashboard endpoint
-- ✅ All 3 original tools preserved:
-  - `get_monthly_prayer_times` — JAKIM/e-Solat (Malaysia) or Aladhan (global)
-  - `find_nearest_mosques` — JejakMasjid API with JAKIM e-Solat fallback
+- ✅ All 5 tools at full parity with `esolat-mcp`:
+  - `get_next_prayer` — today's schedule, current waktu, and exact countdown to next obligatory prayer
+  - `get_monthly_prayer_times` — JAKIM/e-Solat (Malaysia) or Aladhan (global), with optional `date` filter, `imsak`, `zone`, and `derived_times` notes
+  - `find_nearest_mosques` — JejakMasjid API with JAKIM e-Solat fallback & Haversine km distances
   - `get_yearly_islamic_events` — JAKIM or Aladhan
+  - `get_current_time` — current server UTC clock
 - ✅ CORS headers for browser-based clients
 - ✅ Batch JSON-RPC support
 
@@ -26,11 +28,13 @@ No Docker. No Python. No server to manage. Runs on Cloudflare's global edge — 
 
 ## Endpoints
 
-| Path | Description |
-|------|-------------|
-| `/` | Landing page with endpoint info |
-| `/mcp/<TOKEN>/mcp` | **MCP endpoint** — point your client here |
-| `/mcp/<TOKEN>/health` | Health dashboard (upstream API status) |
+| Path | Auth | Description |
+|------|------|-------------|
+| `/` | Public | Landing page with endpoint info |
+| `/mcp` | `Authorization: Bearer <TOKEN>` *(recommended)* | **MCP endpoint** — point your client here |
+| `/health` | `Authorization: Bearer <TOKEN>` *(recommended)* | Health dashboard (upstream API status) |
+| `/mcp/<TOKEN>/mcp` | URL path *(legacy)* | Backward-compatible MCP endpoint |
+| `/mcp/<TOKEN>/health` | URL path *(legacy)* | Backward-compatible health dashboard |
 
 ---
 

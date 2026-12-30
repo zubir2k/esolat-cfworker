@@ -1,6 +1,6 @@
 {
   "name": "esolat-mcp-worker",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "esolat-mcp on Cloudflare Workers — MCP Streamable HTTP for Malaysian prayer times",
   "private": true,
   "scripts": {

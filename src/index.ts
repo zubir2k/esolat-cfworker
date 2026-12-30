@@ -36,13 +36,59 @@ interface MCPResponse {
 
 // ─── Tool Definitions (MCP schema) ─────────────────────────────────────────────
 
+const DERIVED_TIMES_NOTE = {
+  dhuha: "Syuruk + 28 min (convention, not directly published by JAKIM)",
+};
+
+const OBLIGATORY_PRAYERS: ReadonlyArray<readonly [keyof Pick<FormattedDay, "fajr" | "dhuhr" | "asr" | "maghrib" | "isha">, string]> = [
+  ["fajr", "Subuh"],
+  ["dhuhr", "Zohor"],
+  ["asr", "Asar"],
+  ["maghrib", "Maghrib"],
+  ["isha", "Isyak"],
+];
+
+interface FormattedDay {
+  date: string;
+  day_name: string;
+  hijri_raw: string;
+  hijri_full: string;
+  imsak?: string;
+  fajr: string;
+  syuruk: string;
+  dhuha: string;
+  dhuhr: string;
+  asr: string;
+  maghrib: string;
+  isha: string;
+}
+
 const TOOLS = [
+  {
+    name: "get_next_prayer",
+    description:
+      "Returns today's prayer schedule, the current prayer window, and the next obligatory prayer " +
+      "with exact time remaining (minutes and human-readable duration), plus the JAKIM zone code " +
+      "and Hijri date. Prefer this over get_monthly_prayer_times for 'what's next?', countdowns, or today's times.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        location_name: {
+          type: "string",
+          description: "Place name e.g. 'Kuala Lumpur', 'Kajang', 'Johor Bahru'",
+        },
+        latitude: { type: "number", description: "GPS latitude" },
+        longitude: { type: "number", description: "GPS longitude" },
+      },
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
   {
     name: "get_monthly_prayer_times",
     description:
-      "Fetches the full monthly prayer schedule (Fajr, Syuruk, Dhuha, Dhuhr, Asr, Maghrib, Isha). " +
-      "Accepts a place name OR latitude/longitude. Returns Gregorian + Hijri dates. " +
-      "Dhuha is auto-computed (+28 minutes after Syuruk). Uses JAKIM/e-Solat for Malaysia, Aladhan API globally.",
+      "Fetches monthly (or single-date) prayer times (Imsak, Fajr, Syuruk, Dhuha, Dhuhr, Asr, Maghrib, Isha). " +
+      "Accepts a place name OR latitude/longitude. Returns JAKIM zone code, Gregorian + Hijri dates, and derived_times notes. " +
+      "Pass `date` (YYYY-MM-DD) for a single day. For 'what's next?' or today's countdown, prefer get_next_prayer.",
     inputSchema: {
       type: "object",
       properties: {
@@ -54,6 +100,7 @@ const TOOLS = [
         longitude: { type: "number", description: "GPS longitude" },
         month: { type: "integer", description: "Month number 1-12 (default: current month)", minimum: 1, maximum: 12 },
         year: { type: "integer", description: "4-digit year (default: current year)" },
+        date: { type: "string", description: "Optional single date filter (YYYY-MM-DD)" },
       },
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
@@ -134,32 +181,56 @@ async function resolveLocation(
 
 // ─── Tool Implementations ──────────────────────────────────────────────────────
 
-async function toolGetPrayerTimes(args: Record<string, unknown>): Promise<unknown> {
-  const [lat, lon] = await resolveLocation(
-    args.location_name as string | undefined,
-    args.latitude as number | undefined,
-    args.longitude as number | undefined
-  );
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371.0;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 100) / 100;
+}
 
-  const now = new Date();
-  const month = (args.month as number) ?? now.getUTCMonth() + 1;
-  const year = (args.year as number) ?? now.getUTCFullYear();
+function formatDurationHuman(minutes: number): string {
+  const clamped = Math.max(0, minutes);
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  if (h && m) return `${h}h ${m}m`;
+  if (h) return `${h}h`;
+  return `${m}m`;
+}
 
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function fetchMonthFormatted(
+  lat: number,
+  lon: number,
+  year: number,
+  month: number
+): Promise<{ currentTimeUtc: string; zone?: string; prayers: FormattedDay[] }> {
   const result = await getPrayerTimes({
     latitude: lat,
     longitude: lon,
     month,
     year,
   });
-
   return {
-    current_time_utc: result.currentTimeUtc,
+    currentTimeUtc: result.currentTimeUtc,
     zone: result.zone,
     prayers: result.prayers.map((p) => ({
       date: p.date,
       day_name: p.dayName,
       hijri_raw: p.hijriRaw,
       hijri_full: p.hijriFull,
+      ...(p.imsak ? { imsak: p.imsak } : {}),
       fajr: p.fajr,
       syuruk: p.syuruk,
       dhuha: p.dhuha,
@@ -168,6 +239,151 @@ async function toolGetPrayerTimes(args: Record<string, unknown>): Promise<unknow
       maghrib: p.maghrib,
       isha: p.isha,
     })),
+  };
+}
+
+async function toolGetNextPrayer(args: Record<string, unknown>): Promise<unknown> {
+  const [lat, lon] = await resolveLocation(
+    args.location_name as string | undefined,
+    args.latitude as number | undefined,
+    args.longitude as number | undefined
+  );
+
+  const now = new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString().slice(0, 19) + "Z";
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth() + 1;
+
+  const cur = await fetchMonthFormatted(lat, lon, year, month);
+  let days = [...cur.prayers];
+  if (!days.length) {
+    throw new Error("No prayer times available for this location.");
+  }
+
+  if (nowMs < Date.parse(days[0].fajr)) {
+    const prevY = month === 1 ? year - 1 : year;
+    const prevM = month === 1 ? 12 : month - 1;
+    const prev = await fetchMonthFormatted(lat, lon, prevY, prevM);
+    days = [...prev.prayers.slice(-2), ...days];
+  }
+  if (nowMs >= Date.parse(days[days.length - 1].isha)) {
+    const nextY = month === 12 ? year + 1 : year;
+    const nextM = month === 12 ? 1 : month + 1;
+    const next = await fetchMonthFormatted(lat, lon, nextY, nextM);
+    days = [...days, ...next.prayers.slice(0, 2)];
+  }
+
+  type TimelineItem = {
+    day: FormattedDay;
+    key: (typeof OBLIGATORY_PRAYERS)[number][0];
+    malay: string;
+    ts: number;
+  };
+  const timeline: TimelineItem[] = [];
+  for (const day of days) {
+    for (const [key, malay] of OBLIGATORY_PRAYERS) {
+      if (day[key]) {
+        timeline.push({ day, key, malay, ts: Date.parse(day[key]) });
+      }
+    }
+  }
+
+  const nextItem = timeline.find((i) => i.ts > nowMs);
+  const prevItem = [...timeline].reverse().find((i) => i.ts <= nowMs);
+  if (!nextItem) {
+    throw new Error("Unable to determine the next prayer time.");
+  }
+
+  let todayDay = days[0];
+  let bestDiff = Math.abs(Date.parse(days[0].dhuhr) - nowMs);
+  for (const d of days) {
+    const diff = Math.abs(Date.parse(d.dhuhr) - nowMs);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      todayDay = d;
+    }
+  }
+
+  let currentPrayer: Record<string, string> | null = null;
+  if (prevItem) {
+    const { day: pDay, key: pKey, malay: pMalay } = prevItem;
+    if (pKey === "fajr" && pDay.syuruk && nowMs >= Date.parse(pDay.syuruk)) {
+      if (pDay.dhuha && nowMs >= Date.parse(pDay.dhuha)) {
+        currentPrayer = {
+          name: "dhuha",
+          malay_name: "Dhuha",
+          type: "sunnah",
+          started_at_utc: pDay.dhuha,
+          ends_at_utc: pDay.dhuhr,
+        };
+      } else {
+        currentPrayer = {
+          name: "post_syuruk",
+          malay_name: "Selepas Syuruk",
+          type: "non_prayer",
+          started_at_utc: pDay.syuruk,
+          ends_at_utc: pDay.dhuha || pDay.dhuhr,
+        };
+      }
+    } else {
+      const endsAt = pKey === "fajr" && pDay.syuruk ? pDay.syuruk : nextItem.day[nextItem.key];
+      currentPrayer = {
+        name: pKey,
+        malay_name: pMalay,
+        type: "obligatory",
+        started_at_utc: pDay[pKey],
+        ends_at_utc: endsAt,
+      };
+    }
+  }
+
+  const remainingMins = Math.max(1, Math.floor((nextItem.ts - nowMs) / 60000));
+  return {
+    current_time_utc: nowIso,
+    zone: cur.zone,
+    current_prayer: currentPrayer,
+    next_prayer: {
+      name: nextItem.key,
+      malay_name: nextItem.malay,
+      time_utc: nextItem.day[nextItem.key],
+      time_remaining_minutes: remainingMins,
+      time_remaining_human: formatDurationHuman(remainingMins),
+    },
+    today: todayDay,
+    derived_times: DERIVED_TIMES_NOTE,
+  };
+}
+
+async function toolGetPrayerTimes(args: Record<string, unknown>): Promise<unknown> {
+  const [lat, lon] = await resolveLocation(
+    args.location_name as string | undefined,
+    args.latitude as number | undefined,
+    args.longitude as number | undefined
+  );
+
+  const now = new Date();
+  const dateFilter = args.date as string | undefined;
+  let month = (args.month as number) ?? now.getUTCMonth() + 1;
+  let year = (args.year as number) ?? now.getUTCFullYear();
+
+  if (dateFilter) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateFilter);
+    if (!m) throw new Error(`Invalid date '${dateFilter}'. Expected YYYY-MM-DD.`);
+    year = parseInt(m[1], 10);
+    month = parseInt(m[2], 10);
+  }
+
+  const result = await fetchMonthFormatted(lat, lon, year, month);
+  const prayers = dateFilter
+    ? result.prayers.filter((p) => p.date === dateFilter)
+    : result.prayers;
+
+  return {
+    current_time_utc: result.currentTimeUtc,
+    zone: result.zone,
+    prayers,
+    derived_times: DERIVED_TIMES_NOTE,
   };
 }
 
@@ -220,7 +436,7 @@ async function toolFindMosques(args: Record<string, unknown>): Promise<unknown> 
           mosqueList.push({
             name: (item.nama_masjid as string).trim(),
             type: "masjid",
-            distance_km: Math.round(parseFloat(item.distance as string) * 100) / 100,
+            distance_km: haversineKm(lat, lon, mLat, mLon),
             coordinates: { latitude: mLat, longitude: mLon },
             google_maps_link: `https://maps.google.com/?q=${mLat},${mLon}`,
             waze_link: `https://waze.com/ul?ll=${mLat},${mLon}&navigate=yes&z=10`,
@@ -276,7 +492,7 @@ async function handleMCP(req: MCPRequest): Promise<MCPResponse> {
           result: {
             protocolVersion: "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: "esolat-mcp", version: "2.1.0" },
+            serverInfo: { name: "esolat-mcp", version: "2.2.0" },
           },
         };
 
@@ -299,6 +515,9 @@ async function handleMCP(req: MCPRequest): Promise<MCPResponse> {
               current_time_utc: getCurrentTimeUtc().slice(0, 19) + "Z",
               source: "server",
             };
+            break;
+          case "get_next_prayer":
+            result = await toolGetNextPrayer(args);
             break;
           case "get_monthly_prayer_times":
             result = await toolGetPrayerTimes(args);
@@ -384,7 +603,7 @@ async function healthDashboard(): Promise<Response> {
     server: "esolat-mcp",
     edition: "Cloudflare Worker",
     status: "ONLINE",
-    version: "2.1.0",
+    version: "2.2.0",
     timestamp: now.toISOString(),
     upstream_apis: {
       jejak_masjid: jejak,
@@ -415,22 +634,49 @@ export default {
     if (path === "/" || path === "") {
       return new Response(
         `esolat-mcp (Cloudflare Worker) is running!\n\n` +
-          `Health dashboard:  ${url.origin}/mcp/<TOKEN>/health\n` +
-          `MCP endpoint:      ${url.origin}/mcp/<TOKEN>/mcp\n\n` +
+          `Recommended (Authorization: Bearer <TOKEN>):\n` +
+          `  Health dashboard:  ${url.origin}/health\n` +
+          `  MCP endpoint:      ${url.origin}/mcp\n\n` +
+          `Legacy path auth:\n` +
+          `  Health dashboard:  ${url.origin}/mcp/<TOKEN>/health\n` +
+          `  MCP endpoint:      ${url.origin}/mcp/<TOKEN>/mcp\n\n` +
           `Replace <TOKEN> with your MCP_WEBHOOK_TOKEN secret.`,
         { headers: { "Content-Type": "text/plain" } }
       );
     }
 
-    // Reject paths outside the token scope
-    if (!path.startsWith(expectedPrefix)) {
+    // OPTIONS pre-flight (for M365 Copilot / browser CORS) before auth check
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type, Authorization, Mcp-Session-Id",
+        },
+      });
+    }
+
+    // Authenticate via Authorization: Bearer <TOKEN> (preferred) OR legacy URL path /mcp/<TOKEN>/...
+    const authHeader = request.headers.get("Authorization") ?? "";
+    const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const hasBearerAuth = Boolean(bearerToken) && timingSafeEqual(bearerToken, token);
+
+    let subPath: string | null = null;
+    if (hasBearerAuth && (path === "/mcp" || path === "/mcp/" || path === "/health" || path === "/health/")) {
+      subPath = path;
+    } else if (path === expectedPrefix || path.startsWith(expectedPrefix + "/")) {
+      subPath = path.slice(expectedPrefix.length) || "/";
+    }
+
+    if (subPath === null) {
       return Response.json(
-        { error: "Unauthorized: invalid or missing webhook token path." },
+        { error: "Unauthorized: provide a valid Authorization: Bearer token or webhook token path." },
         { status: 401 }
       );
     }
-
-    const subPath = path.slice(expectedPrefix.length) || "/";
 
     // ── Health dashboard (/health) ─────────────────────────────────────────────
     if (subPath === "/health" || subPath === "/health/") {
@@ -439,17 +685,6 @@ export default {
 
     // ── MCP Streamable HTTP endpoint (/mcp) ───────────────────────────────────
     if (subPath === "/mcp" || subPath === "/mcp/" || subPath === "/") {
-      // OPTIONS pre-flight (for M365 Copilot CORS)
-      if (request.method === "OPTIONS") {
-        return new Response(null, {
-          status: 204,
-          headers: {
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type, Authorization, Mcp-Session-Id",
-          },
-        });
-      }
 
       // GET — some clients probe the endpoint
       if (request.method === "GET") {
